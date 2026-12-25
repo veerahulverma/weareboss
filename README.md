@@ -41,7 +41,7 @@ To release a change, edit the files in `plugin/`, **raise the number** in `plugi
 
 ## How it works
 
-The plugin reads the domain name at the start of each encrypted connection and rejects blocked names through firewalld. The kernel holds each new connection until that name is checked, so a blocked request never starts a cPanel process. Domains that are not in the list, and connections that send no domain name, are not blocked by these rules. Behind Cloudflare, some domains connect without a name, so test each domain after saving. If one still opens, block it in Cloudflare.
+The plugin reads the domain name at the start of each encrypted connection and rejects blocked names through firewalld. The kernel holds each new connection until that name is checked, so a blocked request never starts a cPanel process. Once anything is blocked, connections that name no domain of this server are refused too. Behind Cloudflare, some domains connect without a name. Those are closed even when set to Allow or Host only, so use the server's own hostname for them, or set their SSL mode to Full in Cloudflare and test again.
 
 ## Remove
 

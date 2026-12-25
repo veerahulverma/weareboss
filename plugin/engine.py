@@ -1,6 +1,7 @@
 #!/usr/libexec/platform-python
 """WeAreBoss: which main domains may open WHM (2087) and cPanel (2083).
 Per domain and port: allow (default), host (main domain only, subdomains blocked) or block.
+Once anything is blocked, a connection that names no domain of this server is refused too.
 Commands: status | save (JSON on stdin) | apply (saved choices again) | off | print"""
 import sys, os, json, fcntl, socket
 DIR = '/var/cpanel/weareboss'; STATE = DIR + '/rules.json'
@@ -38,12 +39,17 @@ def rules(s):
     syn = ['-p', 'tcp', '-m', 'tcp', '--syn']
     first = [syn + setmark(NEW), syn + ['-j', 'RETURN']]
     last = [['-p', 'tcp', '-m', 'tcp', '--tcp-flags', 'SYN,FIN,RST,PSH,ACK', 'ACK', '-m', 'length', '--length', '0:100'] + ismark(NEW) + ['-j', 'DROP'],
-            ismark(NEW) + setmark(OK)]
+            # No known name was sent (Cloudflare leaves it out for some domains), so nobody can tell where it is going
+            ['-p', 'tcp'] + ismark(NEW) + ['-j', 'REJECT', '--reject-with', 'tcp-reset']]
     keep, stop = [text(host()) + setmark(OK), text(host()) + ['-j', 'RETURN']], []
-    for d in sorted(s['rules']):
-        for p, mode in sorted(s['rules'][d].items()):
+    for d in sorted(set(domains()) | set(s['rules'])):
+        for p in sorted(PORTS):
+            mode = s['rules'].get(d, {}).get(p, 'allow')
             port = ['-p', 'tcp', '-m', 'tcp', '--dport', PORTS[p]]
             if mode == 'host': keep += [port + exact(d) + setmark(OK), port + exact(d) + ['-j', 'RETURN']]
+            if mode == 'allow':
+                for m in (exact(d), text('.' + d)): keep += [port + m + setmark(OK), port + m + ['-j', 'RETURN']]
+                continue
             # The name itself and its subdomains, but not other names that only end the same way
             for m in (exact(d), text('.' + d)): stop.append(port + m + ['-j', 'REJECT', '--reject-with', 'tcp-reset'])
     return first + keep + stop + last
