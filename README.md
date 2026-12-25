@@ -1,6 +1,6 @@
 # WeAreBoss
 
-A WHM plugin that controls which domains can open WHM (port 2087) and cPanel (port 2083).
+A WHM plugin that controls which domains can open WHM (port 2087) and cPanel (port 2083), sends port 80 to https, and looks after Cloudflare on the server.
 
 Created by [Rahul Verma](https://github.com/veerahulverma).
 
@@ -15,6 +15,17 @@ For each main domain, and for each port, choose one:
 | Block | Blocked | Blocked |
 
 The server's own hostname always stays open, so you cannot lock yourself out of WHM. Websites are not affected.
+
+### HTTPS Redirect
+
+Port 80 stays open but only redirects to https. You can leave out single domains, together with their subdomains. When you save, each newly added domain is tested through its public address. If Cloudflare still reaches it on port 80 (SSL mode Flexible), it is left off, because a redirect would loop. A second test after saving takes out any domain that loops anyway.
+
+### Cloudflare
+
+- **Address list:** once a day the official Cloudflare list is read. The firewalld sets `cloudflare4` and `cloudflare6` and the `RemoteIPTrustedProxy` lines in Apache are updated. The sets and the rules that use them have to exist already.
+- **Tunnels:** every 10 minutes, each `cloudflared` system service and each `cloudflared` in a saved PM2 list is checked. One that is down is started. If it does not come back, the WHM contact address gets an email, at most once an hour.
+
+All three are off after a new install.
 
 ## Requirements
 

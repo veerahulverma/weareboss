@@ -5,7 +5,7 @@ use lib '/usr/local/cpanel';
 use Whostmgr::ACLS (); use Whostmgr::HTMLInterface (); use Cpanel::Form (); use Cpanel::JSON (); use Cpanel::SafeRun::Object (); use MIME::Base64 ();
 my $HOME = '/usr/local/cpanel/whostmgr/docroot/cgi/weareboss';
 my %me = ( name => 'Rahul Verma', user => 'veerahulverma', github => 'https://github.com/veerahulverma' );
-my @menu = ( [ ports => 'Allow Port' ], [ about => 'About' ] );
+my @menu = ( [ ports => 'Allow Port' ], [ https => 'HTTPS Redirect' ], [ cloudflare => 'Cloudflare' ], [ about => 'About' ] );
 Whostmgr::ACLS::init_acls();
 if ( !Whostmgr::ACLS::hasroot() ) { print "Status: 403\r\nContent-type: text/plain\r\n\r\nOnly root can open this page.\n"; exit; }
 sub esc { my $t = shift // ''; $t =~ s/&/&amp;/g; $t =~ s/</&lt;/g; $t =~ s/>/&gt;/g; $t =~ s/"/&quot;/g; return $t; }
@@ -16,10 +16,11 @@ sub tool {
     return ( Cpanel::JSON::Load( $r->stdout() ), undef );
 }
 sub engine { my ( $cmd, $in ) = @_; return tool( 'engine.py', [$cmd], $in ); }
+sub tasks { my ( $d, $e ) = tool( 'tasks.py', [ @{ $_[0] } ], $_[1] ); return ( $d, $e || ( $d && $d->{'error'} ) ); }
 sub updater { my ( $d, $e ) = tool( 'updater.py', [@_] ); return ( $d, $e || ( $d && $d->{'error'} ) ); }
 my $f = Cpanel::Form::parseform(); my $post = ( $ENV{'REQUEST_METHOD'} // '' ) eq 'POST';
 my $page = ( grep { $_->[0] eq ( $f->{'page'} // '' ) } @menu ) ? $f->{'page'} : $menu[0][0];
-my ( $s, $err, $msg );
+my ( $s, $err, $msg, $warn );
 ( $s, $err ) = engine('status') if $page eq 'ports';
 if ( $s && $post ) {
     my $do = $f->{'do'} // '';
@@ -31,6 +32,26 @@ if ( $s && $post ) {
         $msg = 'Saved. The rules are working now.';
     }
     if ($e) { $err = $e; $msg = undef; } elsif ($n) { $s = $n; }
+}
+my $t;
+if ( $page eq 'https' || $page eq 'cloudflare' ) {
+    my $do = $post ? $f->{'do'} // '' : '';
+    if ( $page eq 'https' && $do eq 'save' ) {
+        ( $t, $err ) = tasks( ['status'] );
+        if ($t) {
+            my @off = grep { !$f->{"go:$_"} } @{ $t->{'domains'} };
+            ( $t, $err ) = tasks( ['https'], Cpanel::JSON::Dump( { on => $f->{'on'} ? 1 : 0, off => \@off } ) );
+        }
+        if ( $t && !$err ) {
+            $msg = !$t->{'https'}{'on'} ? 'Saved. Port 80 opens sites without a redirect.' : 'Saved. Port 80 now redirects to https.';
+            $warn = 'Left off: ' . join( ', ', @{ $t->{'left'} } ) . '. Cloudflare sends its visitors to port 80, so a redirect would loop and close the site. Set its SSL mode to Full (strict) in Cloudflare, then turn it on here.' if @{ $t->{'left'} // [] };
+            $warn .= ( $warn ? ' ' : '' ) . 'Turned on, but not tested: ' . join( ', ', @{ $t->{'unsure'} } ) . '. Open each one to make sure it works.' if @{ $t->{'unsure'} // [] };
+        }
+    }
+    elsif ( $page eq 'cloudflare' && $do =~ /^(cfips|tunnel)-(on|off)$/ ) { ( $t, $err ) = tasks( [ 'switch', $1, $2 ] ); $msg = 'Saved.' if !$err; }
+    elsif ( $page eq 'cloudflare' && $do eq 'cfips' ) { ( $t, $err ) = tasks( ['cfips'] ); $msg = 'The list was checked.' if !$err; }
+    elsif ( $page eq 'cloudflare' && $do eq 'restart' ) { ( $t, $err ) = tasks( [ 'restart', $f->{'id'} // '' ] ); $msg = 'The tunnel is running again.' if !$err; }
+    else { ( $t, $err ) = tasks( ['status'] ); }
 }
 my $u;
 if ( $page eq 'about' ) {
@@ -52,6 +73,7 @@ print '<style>' . slurp('style.css') . '</style><div class="wab"><header class="
   . join( '', map { '<a href="index.cgi?page=' . $_->[0] . '"' . ( $_->[0] eq $page ? ' class="on" aria-current="page"' : '' ) . ">$_->[1]</a>" } @menu ) . '</nav></header>';
 note( 'bad', ( $page eq 'ports' ? 'Nothing was saved. ' : '' ) . esc($err) ) if $err;
 note( 'ok', esc($msg) ) if $msg;
+note( 'warn', esc($warn) ) if $warn;
 
 if ($s) {
     my $h = esc( $s->{'host'} );
@@ -79,6 +101,40 @@ if ($s) {
     print q{</div><div class="save" id="wabs"><span role="status">No unsaved changes</span><button type="button" id="wabu" hidden>Undo changes</button><button class="main" name="do" value="save">Save</button></div></form>
 <script>} . slurp('app.js') . '</script>';
 }
+if ( $page eq 'https' && $t ) {
+    my %off = map { $_ => 1 } @{ $t->{'https'}{'off'} };
+    my $on = $t->{'https'}{'on'} ? ' checked' : '';
+    print qq{<form method="post"><section class="card line"><div><h3>Redirect port 80 to https</h3><p class="hint">Port 80 stays open, but only sends visitors to the same address on https. Certificate checks still work.</p></div><label class="sw"><input type="checkbox" name="on" value="1"$on aria-label="Redirect port 80 to https"><i></i></label></section>
+<p class="hint">Each choice also covers the subdomains. New domains are redirected too. A domain whose Cloudflare SSL mode is Flexible would loop, so it is tested when you save and left off if needed. If you change a domain back to Flexible later, turn it off here first.</p>
+<div class="list">};
+    for my $d ( @{ $t->{'domains'} } ) {
+        my $e = esc($d); my $c = $off{$d} ? '' : ' checked';
+        print qq{<div class="row two-col"><span class="name">$e</span><label class="sw"><input type="checkbox" name="go:$e" value="1"$c aria-label="Redirect $e to https"><i></i></label></div>};
+    }
+    print q{</div><div class="save"><span>Saving can take up to a minute</span><button class="main" name="do" value="save">Save</button></div></form>};
+}
+if ( $page eq 'cloudflare' && $t ) {
+    my ( $c, $w ) = ( $t->{'cfips'}, $t->{'tunnel'} );
+    my $pill = sub { return $_[0] ? '<span class="pill">' . $_[1] . '</span>' : '<span class="pill off">' . $_[2] . '</span>'; };
+    my $form = sub { my ( $do, $text, $class ) = @_; return qq{<form method="post"><button class="$class" name="do" value="$do">$text</button></form>}; };
+    print '<div class="two"><section class="card"><h3>Address list ' . $pill->( $c->{'on'}, 'Updates daily', 'Not updating' ) . '</h3>';
+    if ( !$c->{'ready'} ) { print '<p class="hint">This server has no firewall sets named cloudflare4 and cloudflare6, so there is no list to update.</p>'; }
+    else {
+        print '<p class="hint">Once a day at 04:20 the official Cloudflare list is read and used for ports 80 and 443. A list that looks wrong is not used.</p><dl class="facts"><div><dt>Ports 80 and 443</dt><dd>' . ( $c->{'guarded'} ? 'Open to Cloudflare only' : 'Not limited to Cloudflare' ) . "</dd></div><div><dt>Ranges in use</dt><dd>$c->{'v4'} IPv4, $c->{'v6'} IPv6</dd></div><div><dt>Last check</dt><dd>";
+        if ( my $l = $c->{'last'} ) { my @d = localtime $l->{'at'}; print sprintf( '%d %s %d, %02d:%02d. ', $d[3], (qw(Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec))[ $d[4] ], $d[5] + 1900, $d[2], $d[1] ) . esc( $l->{'text'} ); }
+        else { print 'Not checked yet'; }
+        print '</dd></div></dl><div class="acts">' . $form->( 'cfips', 'Check now', '' ) . ( $c->{'on'} ? $form->( 'cfips-off', 'Stop daily update', '' ) : $form->( 'cfips-on', 'Update daily', 'main' ) ) . '</div><p class="hint">Stopping the update does not open the ports.</p>';
+    }
+    print '</section><section class="card"><h3>Tunnels ' . $pill->( $w->{'on'}, 'Watched', 'Not watched' ) . '</h3><p class="hint">Every 10 minutes each tunnel is checked. One that is down is started. If it does not come back, an email goes to ' . esc( $t->{'contact'} || 'the WHM contact address, which is not set' ) . '.</p>';
+    print '<p class="hint">No Cloudflare Tunnel was found on this server.</p>' if !@{ $w->{'items'} };
+    print '<ul class="tun">';
+    for my $i ( @{ $w->{'items'} } ) {
+        my ( $id, $n ) = ( esc( $i->{'id'} ), esc( $i->{'name'} ) );
+        print qq{<li><div><b>$n</b> } . $pill->( $i->{'up'}, 'Connected', 'Down' ) . '<p>' . esc( $i->{'where'} ) . '</p><p>' . esc( join( ', ', @{ $i->{'names'} } ) || 'No names added' ) . qq{</p></div><form method="post"><input type="hidden" name="id" value="$id"><button name="do" value="restart" aria-label="Restart $n" onclick="return confirm('Restart this tunnel? Everything opened through it stops for a few seconds, WHM too if you use it that way.')">Restart</button></form></li>};
+    }
+    print '</ul><div class="acts">' . ( $w->{'on'} ? $form->( 'tunnel-off', 'Stop watching', '' ) : $form->( 'tunnel-on', 'Watch tunnels', 'main' ) ) . '</div></section></div>';
+    print '<section class="card events"><h3>Recent activity</h3>' . ( @{ $t->{'events'} } ? '<ul>' . join( '', map { my ( $d, $x ) = /^(\S+ \S+) (.*)$/; '<li><span>' . esc($d) . '</span>' . esc($x) . '</li>' } @{ $t->{'events'} } ) . '</ul>' : '<p class="hint">Nothing yet.</p>' ) . '</section>';
+}
 if ( $page eq 'about' ) {
     my $img = MIME::Base64::encode_base64( slurp('avatar.img'), '' ); my $type = $img =~ /^iVBOR/ ? 'png' : 'jpeg';
     my $now = esc( $u ? $u->{'installed'} : slurp('VERSION') =~ s/\s+//gr );
@@ -93,8 +149,8 @@ if ( $page eq 'about' ) {
     if ( $u && $u->{'available'} ) { print '<form method="post"><input type="hidden" name="commit" value="' . esc( $u->{'commit'} ) . '"><button class="main" name="do" value="update">Update</button></form>'; }
     print '<form method="post"><button name="do" value="check">Check for updates</button></form>';
     if ( $u && $u->{'can_go_back'} ) { print '<form method="post"><button name="do" value="back">Go back to the earlier version</button></form>'; }
-    print '</div><p class="hint">Your port rules stay as they are when you update.</p></section>
-<section class="card"><h3>What WeAreBoss does</h3><ul class="does"><li><b>Controls sign-in pages</b>Choose which domains can open WHM and cPanel.</li><li><b>Keeps you in</b>The server address always stays open.</li><li><b>Leaves websites alone</b>Only ports 2087 and 2083 are affected.</li></ul></section></div>';
+    print '</div><p class="hint">Your choices stay as they are when you update.</p></section>
+<section class="card"><h3>What WeAreBoss does</h3><ul class="does"><li><b>Controls sign-in pages</b>Choose which domains can open WHM and cPanel.</li><li><b>Keeps you in</b>The server address stays open on ports 2087 and 2083.</li><li><b>Sends port 80 to https</b>Tests each domain first, so none ends in a loop.</li><li><b>Looks after Cloudflare</b>Keeps the address list current and restarts a tunnel that is down.</li></ul></section></div>';
 }
 print '</div>';
 Whostmgr::HTMLInterface::deffooter();

@@ -3,7 +3,7 @@
 Per domain and port: allow (default), host (main domain only, subdomains blocked) or block.
 Once anything is blocked, a connection that names no domain of this server is refused too.
 Commands: status | save (JSON on stdin) | apply (saved choices again) | off | print"""
-import sys, os, json, fcntl, socket
+import sys, os, json, fcntl, socket, subprocess
 DIR = '/var/cpanel/weareboss'; STATE = DIR + '/rules.json'
 CHAIN = 'WAB_PORTS'; SPARE = 'WAB_SPARE'; PORTS = {'whm': '2087', 'cpanel': '2083'}
 EMPTY = {'rules': {}}
@@ -95,7 +95,10 @@ def main():
         if any(d not in known or not set(v) <= set(PORTS) or not set(v.values()) <= {'host', 'block'} for d, v in new.items()):
             raise SystemExit('unknown domain, port or choice')
         change({'rules': new}, old)
-    elif cmd == 'apply': change(old, old)
+    elif cmd == 'apply':
+        change(old, old)
+        more = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'tasks.py')   # the other pages' choices
+        if subprocess.run([more, 'apply'], stdout=subprocess.DEVNULL).returncode: raise SystemExit('the redirect or the scheduled checks could not be applied')
     elif cmd == 'off': change(dict(EMPTY), old)
     elif cmd != 'status': raise SystemExit('unknown command')
     s = load()
